@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.get_version.outputs.version }}
+      build: ${{ steps.get_version.outputs.build }}
 
     steps:
       - uses: actions/checkout@v7
@@ -37,8 +38,9 @@ jobs:
       - name: Get version from pubspec.yaml
         id: get_version
         run: |
-          VERSION=$(sed -n 's/^version: \([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' pubspec.yaml)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          VERSION=$(sed -n 's/^version: \([0-9]*\.[0-9]*\.[0-9]*\)+\([0-9]*\).*/\1 \2/p' pubspec.yaml)
+          echo "version=${VERSION% *}" >> "$GITHUB_OUTPUT"
+          echo "build=${VERSION#* }" >> "$GITHUB_OUTPUT"
 
   build_apk:
     needs: build
@@ -64,9 +66,12 @@ jobs:
       - name: Dependencies
         run: flutter pub get --enforce-lockfile
 
+      # No --no-pub: that skips platform tooling regeneration, leaving a
+      # debug-mode plugin registrant that references integration_test, while
+      # the release build excludes that dev-only plugin and fails to compile.
       - name: Build APK
         run: |
-          flutter build apk --release --no-pub
+          flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk \
             "build/app/outputs/flutter-apk/trayzero-v${{ needs.build.outputs.version }}.apk"
 
@@ -77,3 +82,33 @@ jobs:
           path: build/app/outputs/flutter-apk/trayzero-v*.apk
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    # Only a manual run publishes; a workflow_call caller decides for itself.
+    if: github.event_name == 'workflow_dispatch'
+    needs: [build, build_apk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Trayzero-apk
+          path: dist
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: android-v${{ needs.build.outputs.version }}-${{ needs.build.outputs.build }}
+        run: |
+          ls -l dist
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.apk -R "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/*.apk -R "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Trayzero Android v${{ needs.build.outputs.version }} (build ${{ needs.build.outputs.build }})" \
+              --notes "Sideloadable release APK built by the build_android_apk workflow."
+          fi
