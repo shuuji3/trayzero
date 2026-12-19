@@ -1,0 +1,79 @@
+# Android release APKs for the public repository roman10/trayzero.
+#
+# Adapted from localsend/localsend's build_android_apk.yml: a reusable
+# workflow (workflow_call) that is also dispatchable on its own, so a future
+# release workflow and a standalone build cannot drift apart.
+#
+# Builds a universal release APK for sideloading, with no signing secrets.
+# android/app/build.gradle.kts falls back to debug signing when
+# android/key.properties is absent, so the APK installs anywhere but is not
+# suitable for publishing or updating an existing Play install.
+name: build_android_apk
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+env:
+  FLUTTER_VERSION: '3.44.9'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.get_version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get version from pubspec.yaml
+        id: get_version
+        run: |
+          VERSION=$(sed -n 's/^version: \([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' pubspec.yaml)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build_apk:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Build APK
+        run: |
+          flutter build apk --release --no-pub
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "build/app/outputs/flutter-apk/trayzero-v${{ needs.build.outputs.version }}.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: Trayzero-apk
+          path: build/app/outputs/flutter-apk/trayzero-v*.apk
+          if-no-files-found: error
+          retention-days: 30
